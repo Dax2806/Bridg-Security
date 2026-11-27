@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import {
   ArrowLeft,
@@ -19,7 +19,7 @@ import { apiRequest, getActiveOrganizationId } from "../lib/api";
 type TargetDetailsProps = {
   target: any;
   onBack: () => void;
-  onTargetUpdated: () => void;
+  onTargetUpdated: () => Promise<void> | void;
   onNavigateToInventory: (targetId: string) => void;
   onNavigateToAssessments: (targetId: string) => void;
   onNavigateToFindings: (targetId: string) => void;
@@ -46,6 +46,13 @@ export default function TargetDetails({
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
+  useEffect(() => {
+    setName(target.name || "");
+    setDescription(target.description || "");
+    setEnvironment(target.environment || "development");
+    setStatus(target.status || "active");
+  }, [target]);
+
   async function handleUpdate(e: FormEvent) {
     e.preventDefault();
     setError("");
@@ -63,7 +70,7 @@ export default function TargetDetails({
       });
       setMessage("Target configuration updated successfully.");
       setEditing(false);
-      onTargetUpdated();
+      await onTargetUpdated();
     } catch (err: any) {
       setError(err.message || "Failed to update target.");
     }
@@ -75,7 +82,7 @@ export default function TargetDetails({
       await apiRequest(`/targets/${target.id}`, {
         method: "DELETE",
       });
-      onTargetUpdated();
+      await onTargetUpdated();
       onBack();
     } catch (err: any) {
       setError(err.message || "Failed to delete target.");
@@ -91,11 +98,19 @@ export default function TargetDetails({
         method: "POST",
       });
       if (res.success) {
-        setMessage(`Discovery completed: ${res.endpoints_saved || 0} endpoints cataloged.`);
+        const count = res.endpoints_discovered ?? res.endpoints_saved ?? 0;
+        setMessage(`Discovery completed: ${count} endpoints cataloged.`);
       } else {
-        setError(res.message || "No OpenAPI specification discovered.");
+        const detailedReason = Array.isArray(res.attempts)
+          ? res.attempts.find((a: any) => a?.reason)?.reason
+          : undefined;
+        setError(
+          detailedReason
+            ? `${res.message || "No valid OpenAPI specification discovered."} (${detailedReason})`
+            : res.message || "No OpenAPI specification discovered."
+        );
       }
-      onTargetUpdated();
+      await onTargetUpdated();
     } catch (err: any) {
       setError(err.message || "Discovery failed.");
     } finally {
@@ -119,7 +134,7 @@ export default function TargetDetails({
       if (res.success) {
         setMessage(`Assessment completed. Risk Score: ${res.risk_score}/100 (${res.risk_level?.toUpperCase()}).`);
       }
-      onTargetUpdated();
+      await onTargetUpdated();
     } catch (err: any) {
       setError(err.message || "Assessment execution failed.");
     } finally {

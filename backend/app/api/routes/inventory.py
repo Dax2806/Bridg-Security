@@ -67,7 +67,7 @@ async def list_endpoints(
     discovery_source: Literal[
         "openapi", "traffic", "crawler"
     ] | None = Query(default=None),
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     context: dict = Depends(get_auth_context)
 ):
@@ -291,7 +291,7 @@ async def get_target_endpoints(
         "GET", "POST", "PUT", "PATCH",
         "DELETE", "HEAD", "OPTIONS"
     ] | None = Query(default=None),
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=50, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     context: dict = Depends(get_auth_context)
 ):

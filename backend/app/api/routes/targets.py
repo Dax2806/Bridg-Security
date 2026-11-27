@@ -141,12 +141,22 @@ async def list_targets(
 
             # Enforce live counts for each target
             if targets:
-                target_ids = [t["id"] for t in targets]
+                ep_params = {"select": "id,target_id", "limit": 5000}
+                ass_params = {
+                    "select": "id,target_id,risk_score,risk_level,status,completed_at,created_at",
+                    "status": "eq.completed",
+                    "order": "completed_at.desc",
+                    "limit": 1000,
+                }
+                if organization_id:
+                    ep_params["organization_id"] = f"eq.{organization_id}"
+                    ass_params["organization_id"] = f"eq.{organization_id}"
+
                 # Fetch endpoints count
                 ep_resp = await client.get(
                     f"{settings.supabase_url.rstrip('/')}/rest/v1/api_endpoints",
                     headers=supabase_headers(context["access_token"], settings.supabase_key, return_rep=False),
-                    params={"select": "id,target_id", "limit": 5000},
+                    params=ep_params,
                 )
                 endpoints = ep_resp.json() if ep_resp.status_code == 200 else []
                 ep_counts = {}
@@ -159,12 +169,7 @@ async def list_targets(
                 ass_resp = await client.get(
                     f"{settings.supabase_url.rstrip('/')}/rest/v1/api_security_assessments",
                     headers=supabase_headers(context["access_token"], settings.supabase_key, return_rep=False),
-                    params={
-                        "select": "id,target_id,risk_score,risk_level,status,completed_at,created_at",
-                        "status": "eq.completed",
-                        "order": "completed_at.desc",
-                        "limit": 1000,
-                    },
+                    params=ass_params,
                 )
                 assessments = ass_resp.json() if ass_resp.status_code == 200 else []
                 latest_by_target = {}
@@ -247,6 +252,10 @@ async def get_target(
             )
             assessments = ass_res.json() if ass_res.status_code == 200 else []
             latest_assessment = assessments[0] if assessments else None
+            latest_completed = next(
+                (a for a in assessments if a.get("status") == "completed"),
+                None,
+            )
 
             # 4. Fetch active findings count
             findings_res = await client.get(
@@ -281,8 +290,12 @@ async def get_target(
             target["recent_assessments"] = assessments
             target["active_findings_count"] = open_count
             target["severity_distribution"] = severity_counts
-            target["risk_score"] = latest_assessment.get("risk_score") if latest_assessment else 0
-            target["risk_level"] = latest_assessment.get("risk_level") if latest_assessment else "healthy"
+            target["risk_score"] = (
+                latest_completed.get("risk_score") if latest_completed else 0
+            ) or 0
+            target["risk_level"] = (
+                latest_completed.get("risk_level") if latest_completed else "healthy"
+            ) or "healthy"
 
             return {
                 "success": True,

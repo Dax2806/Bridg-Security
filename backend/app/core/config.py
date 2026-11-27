@@ -9,7 +9,7 @@ env_path = os.path.join(backend_dir, ".env")
 class Settings(BaseSettings):
     app_name: str = "Bridg Security"
     app_env: str = "development"
-    debug: bool = True
+    debug: bool = False 
 
     supabase_url: str
     supabase_key: str

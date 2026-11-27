@@ -72,7 +72,7 @@ export default function EndpointDetailsModal({
           )}
 
           {/* TAGS */}
-          {endpoint.tags && endpoint.tags.length > 0 && (
+          {Array.isArray(endpoint.tags) && endpoint.tags.length > 0 && (
             <div className="endpoint-section">
               <h4>Route Tags</h4>
               <div className="tags-row">

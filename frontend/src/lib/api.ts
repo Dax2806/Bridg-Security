@@ -2,6 +2,36 @@ import { supabase } from "./supabase";
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000/api/v1";
 
+function extractErrorMessage(body: any, fallback: string): string {
+  const detail = body?.detail;
+  if (typeof detail === "string" && detail.trim()) {
+    return detail;
+  }
+  if (Array.isArray(detail) && detail.length > 0) {
+    const messages = detail
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (item && typeof item === "object") {
+          const loc = Array.isArray(item.loc) ? item.loc.slice(1).join(".") : "";
+          const msg = item.msg || JSON.stringify(item);
+          return loc ? `${loc}: ${msg}` : msg;
+        }
+        return String(item);
+      })
+      .filter(Boolean);
+    if (messages.length > 0) {
+      return messages.join("; ");
+    }
+  }
+  if (detail && typeof detail === "object") {
+    return detail.message || JSON.stringify(detail);
+  }
+  if (typeof body?.message === "string" && body.message.trim()) {
+    return body.message;
+  }
+  return fallback;
+}
+
 export async function apiRequest<T>(
   path: string,
   options: RequestInit = {},
@@ -32,7 +62,7 @@ export async function apiRequest<T>(
 
   if (!response.ok) {
     throw new Error(
-      body?.detail || `API request failed with status ${response.status}`,
+      extractErrorMessage(body, `API request failed with status ${response.status}`),
     );
   }
 
@@ -61,7 +91,7 @@ export async function apiDownload(
   if (!response.ok) {
     const errorBody = await response.json().catch(() => null);
     throw new Error(
-      errorBody?.detail || `Download failed with status ${response.status}`,
+      extractErrorMessage(errorBody, `Download failed with status ${response.status}`),
     );
   }
 

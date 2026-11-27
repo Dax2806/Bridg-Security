@@ -9,9 +9,11 @@ import {
   Building2,
   ChevronRight,
   ClipboardList,
+  Clock,
   Compass,
   Eye,
   EyeOff,
+  FileCode,
   FileText,
   GitCompare,
   Globe,
@@ -26,6 +28,7 @@ import {
   Settings as SettingsIcon,
   Shield,
   ShieldCheck,
+  Tag,
   Target,
   Unlock,
   Users,
@@ -37,7 +40,7 @@ import type { LucideIcon } from "lucide-react";
 
 import "./App.css";
 import { supabase } from "./lib/supabase";
-import { apiRequest, getActiveOrganizationId, getActiveOrganizationName } from "./lib/api";
+import { apiRequest, getActiveOrganizationId, getActiveOrganizationName, setActiveOrganizationId } from "./lib/api";
 
 import Targets from "./components/Targets";
 import TargetDetails from "./components/TargetDetails";
@@ -117,6 +120,7 @@ type Endpoint = {
   parameters?: any[];
   request_schema?: any;
   response_schema?: any;
+  discovery_sources?: string[];
   last_seen_at?: string;
 };
 
@@ -860,36 +864,60 @@ function FindingsView({
 // -------------------------------------------------------------
 function InventoryView({
   endpoints,
+  targets,
   loading,
   isExplorer = false,
+  selectedTargetId = "all",
+  onTargetFilterChange,
   onSelectEndpoint,
+  onNavigateToTargets,
 }: {
   endpoints: Endpoint[];
+  targets: TargetItem[];
   loading: boolean;
   isExplorer?: boolean;
+  selectedTargetId?: string;
+  onTargetFilterChange?: (targetId: string) => void;
   onSelectEndpoint: (endpoint: Endpoint) => void;
+  onNavigateToTargets?: () => void;
 }) {
   const [search, setSearch] = useState("");
   const [methodFilter, setMethodFilter] = useState("all");
   const [authFilter, setAuthFilter] = useState("all");
-  const [selectedInspect, setSelectedInspect] = useState<Endpoint | null>(null);
+  const [activeEndpointId, setActiveEndpointId] = useState<string | null>(null);
 
-  const filtered = endpoints.filter((ep) => {
-    const q = search.toLowerCase();
+  const targetNameById = new Map(targets.map((t) => [t.id, t.name]));
+
+  const scopedEndpoints =
+    selectedTargetId === "all"
+      ? endpoints
+      : endpoints.filter((ep) => ep.target_id === selectedTargetId);
+
+  const filtered = scopedEndpoints.filter((ep) => {
+    const q = search.trim().toLowerCase();
     const matchSearch =
-      ep.path.toLowerCase().includes(q) ||
+      !q ||
+      (ep.path || "").toLowerCase().includes(q) ||
       (ep.operation_id || "").toLowerCase().includes(q) ||
-      (ep.summary || "").toLowerCase().includes(q);
-    const matchMethod = methodFilter === "all" || ep.method.toUpperCase() === methodFilter;
+      (ep.summary || "").toLowerCase().includes(q) ||
+      (ep.description || "").toLowerCase().includes(q) ||
+      (Array.isArray(ep.tags) && ep.tags.some((t) => t.toLowerCase().includes(q)));
+    const matchMethod = methodFilter === "all" || (ep.method || "").toUpperCase() === methodFilter;
     const matchAuth =
       authFilter === "all" ||
       (authFilter === "auth" && ep.auth_required === true) ||
-      (authFilter === "public" && ep.auth_required === false);
+      (authFilter === "public" && ep.auth_required === false) ||
+      (authFilter === "unspecified" && ep.auth_required == null);
     return matchSearch && matchMethod && matchAuth;
   });
 
-  const authCount = endpoints.filter((ep) => ep.auth_required === true).length;
-  const publicCount = endpoints.filter((ep) => ep.auth_required === false).length;
+  const activeEndpoint =
+    filtered.find((ep) => ep.id === activeEndpointId) || filtered[0] || null;
+
+  const authCount = scopedEndpoints.filter((ep) => ep.auth_required === true).length;
+  const publicCount = scopedEndpoints.filter((ep) => ep.auth_required === false).length;
+
+  const activeParams = Array.isArray(activeEndpoint?.parameters) ? activeEndpoint.parameters : [];
 
   return (
     <div className="page-content">
@@ -897,8 +925,8 @@ function InventoryView({
       <div className="targets-summary">
         <div className="targets-summary-card">
           <span className="eyebrow">CATALOGED ROUTES</span>
-          <strong>{endpoints.length}</strong>
-          <span>Total discovered endpoints</span>
+          <strong>{scopedEndpoints.length}</strong>
+          <span>{selectedTargetId === "all" ? "Total discovered endpoints" : "Target endpoints"}</span>
         </div>
         <div className="targets-summary-card">
           <span className="eyebrow" style={{ color: "var(--sev-healthy)" }}>AUTH REQUIRED</span>
@@ -918,7 +946,7 @@ function InventoryView({
       </div>
 
       <div className="content-panel">
-        <div className="panel-heading" style={{ marginBottom: "1rem" }}>
+        <div className="panel-heading" style={{ marginBottom: "1rem", flexWrap: "wrap" }}>
           <div>
             <h2>{isExplorer ? "Endpoint Route Explorer & Schema Inspector" : "API Route Catalog"}</h2>
             <p>Discovered endpoint operations, schema specifications, and authentication enforcement.</p>
@@ -950,11 +978,29 @@ function InventoryView({
             <Search size={14} />
             <input
               type="text"
-              placeholder="Search endpoint by path, operation ID, or summary..."
+              placeholder="Search endpoint by path, operation ID, summary, or tag..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
+
+          {targets.length > 0 && onTargetFilterChange && (
+            <div className="filter-group">
+              <span style={{ fontSize: "0.7rem", color: "var(--text-muted)" }}>Target:</span>
+              <select
+                value={selectedTargetId}
+                onChange={(e) => onTargetFilterChange(e.target.value)}
+                aria-label="Filter by API target"
+              >
+                <option value="all">All Targets</option>
+                {targets.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div className="filter-group">
             <span style={{ fontSize: "0.7rem", color: "var(--text-muted)" }}>Authentication:</span>
@@ -962,6 +1008,7 @@ function InventoryView({
               <option value="all">All Endpoints</option>
               <option value="auth">Authenticated Only</option>
               <option value="public">Public (No Auth)</option>
+              <option value="unspecified">Unspecified</option>
             </select>
           </div>
         </div>
@@ -973,15 +1020,204 @@ function InventoryView({
           </div>
         ) : filtered.length === 0 ? (
           <EmptyState
-            title="No endpoints matching filters"
-            description="Run discovery on your API targets to populate the endpoint inventory."
+            title={endpoints.length === 0 ? "No discovered endpoints yet" : "No endpoints matching filters"}
+            description={
+              endpoints.length === 0
+                ? "Register an API target and run OpenAPI Discovery to populate the endpoint inventory."
+                : "Adjust your target, method, authentication, or search filters."
+            }
+            actionLabel={endpoints.length === 0 ? "Go to Targets" : undefined}
+            onAction={endpoints.length === 0 ? onNavigateToTargets : undefined}
           />
+        ) : isExplorer ? (
+          <div className="explorer-split">
+            <div className="explorer-list">
+              {filtered.map((ep) => {
+                const isSelected = activeEndpoint?.id === ep.id;
+                const paramCount = Array.isArray(ep.parameters) ? ep.parameters.length : 0;
+                const targetName = ep.target_id ? targetNameById.get(ep.target_id) : undefined;
+                return (
+                  <button
+                    key={ep.id}
+                    type="button"
+                    className={`explorer-route-item ${isSelected ? "active" : ""}`}
+                    onClick={() => setActiveEndpointId(ep.id)}
+                  >
+                    <div className="explorer-route-top">
+                      <span className={`method-badge method-${(ep.method || "GET").toLowerCase()}`}>
+                        {ep.method}
+                      </span>
+                      <span className="font-mono explorer-route-path" title={ep.path}>
+                        {ep.path}
+                      </span>
+                    </div>
+                    <div className="explorer-route-meta">
+                      <span>{targetName || ep.summary || ep.operation_id || "API Route"}</span>
+                      <span>
+                        {ep.auth_required === true ? (
+                          <Lock size={11} color="var(--sev-healthy)" />
+                        ) : ep.auth_required === false ? (
+                          <Unlock size={11} color="var(--sev-critical)" />
+                        ) : null}
+                        {paramCount}p
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeEndpoint && (
+              <div className="explorer-inspector">
+                <div className="explorer-inspector-header">
+                  <div className="endpoint-modal-title">
+                    <span className={`method-badge method-${(activeEndpoint.method || "GET").toLowerCase()}`}>
+                      {activeEndpoint.method}
+                    </span>
+                    <span className="font-mono endpoint-modal-path">{activeEndpoint.path}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    style={{ padding: "4px 10px", fontSize: "0.74rem" }}
+                    onClick={() => onSelectEndpoint(activeEndpoint)}
+                  >
+                    Expand Modal
+                  </button>
+                </div>
+
+                <div className="endpoint-meta-bar">
+                  <div className="meta-pill">
+                    {activeEndpoint.auth_required === true ? (
+                      <>
+                        <Lock size={12} color="var(--sev-healthy)" /> <span>Authentication Required</span>
+                      </>
+                    ) : activeEndpoint.auth_required === false ? (
+                      <>
+                        <Unlock size={12} color="var(--sev-critical)" />{" "}
+                        <span style={{ color: "var(--sev-critical)" }}>Public (No Auth)</span>
+                      </>
+                    ) : (
+                      <span>Auth: Unspecified</span>
+                    )}
+                  </div>
+                  {activeEndpoint.target_id && targetNameById.get(activeEndpoint.target_id) && (
+                    <div className="meta-pill">
+                      <Globe size={12} /> {targetNameById.get(activeEndpoint.target_id)}
+                    </div>
+                  )}
+                  {activeEndpoint.operation_id && (
+                    <div className="meta-pill font-mono">op: {activeEndpoint.operation_id}</div>
+                  )}
+                  <div className="meta-pill">
+                    <Clock size={12} /> Last Seen: {formatDate(activeEndpoint.last_seen_at)}
+                  </div>
+                </div>
+
+                {activeEndpoint.summary && (
+                  <div className="endpoint-section">
+                    <h4>Summary</h4>
+                    <p>{activeEndpoint.summary}</p>
+                  </div>
+                )}
+
+                {activeEndpoint.description && (
+                  <div className="endpoint-section">
+                    <h4>Description</h4>
+                    <p>{activeEndpoint.description}</p>
+                  </div>
+                )}
+
+                {Array.isArray(activeEndpoint.tags) && activeEndpoint.tags.length > 0 && (
+                  <div className="endpoint-section">
+                    <h4>Route Tags</h4>
+                    <div className="tags-row">
+                      {activeEndpoint.tags.map((tag, idx) => (
+                        <span className="tag-pill" key={idx}>
+                          <Tag size={10} /> {tag}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="endpoint-section">
+                  <h4>Request Parameters ({activeParams.length})</h4>
+                  {activeParams.length === 0 ? (
+                    <p style={{ color: "var(--text-muted)", fontSize: "0.8rem" }}>
+                      No explicit parameters declared in OpenAPI specification.
+                    </p>
+                  ) : (
+                    <div className="table-wrapper mini-table">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Parameter Name</th>
+                            <th>Location</th>
+                            <th>Type</th>
+                            <th>Required</th>
+                            <th>Description</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {activeParams.map((param: any, idx: number) => (
+                            <tr key={idx}>
+                              <td className="font-mono table-primary">{param.name}</td>
+                              <td>
+                                <span className="location-badge">{param.in}</span>
+                              </td>
+                              <td className="font-mono text-muted">
+                                {param.schema?.type || param.type || "string"}
+                              </td>
+                              <td>
+                                {param.required ? (
+                                  <span style={{ color: "var(--sev-critical)", fontWeight: 600 }}>Yes</span>
+                                ) : (
+                                  <span style={{ color: "var(--text-muted)" }}>No</span>
+                                )}
+                              </td>
+                              <td style={{ color: "var(--text-muted)", fontSize: "0.78rem" }}>
+                                {param.description || "—"}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {activeEndpoint.request_schema && (
+                  <div className="endpoint-section">
+                    <h4>
+                      <FileCode size={13} /> Request Body JSON Schema
+                    </h4>
+                    <pre className="schema-viewer">
+                      {JSON.stringify(activeEndpoint.request_schema, null, 2)}
+                    </pre>
+                  </div>
+                )}
+
+                {activeEndpoint.response_schema && (
+                  <div className="endpoint-section">
+                    <h4>
+                      <FileCode size={13} /> Response Body JSON Schema
+                    </h4>
+                    <pre className="schema-viewer">
+                      {JSON.stringify(activeEndpoint.response_schema, null, 2)}
+                    </pre>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         ) : (
           <div className="table-wrapper">
             <table>
               <thead>
                 <tr>
                   <th>Method &amp; Path</th>
+                  <th>Target</th>
                   <th>Summary / Operation</th>
                   <th>Authentication</th>
                   <th>Parameters</th>
@@ -990,74 +1226,76 @@ function InventoryView({
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((ep) => (
-                  <tr
-                    key={ep.id}
-                    onClick={() => {
-                      if (isExplorer) {
-                        setSelectedInspect(ep);
-                      } else {
-                        onSelectEndpoint(ep);
-                      }
-                    }}
-                    style={{ cursor: "pointer" }}
-                  >
-                    <td>
-                      <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                        <span className={`method-badge method-${(ep.method || "GET").toLowerCase()}`}>
-                          {ep.method}
+                {filtered.map((ep) => {
+                  const paramCount = Array.isArray(ep.parameters) ? ep.parameters.length : 0;
+                  const sources =
+                    Array.isArray(ep.discovery_sources) && ep.discovery_sources.length > 0
+                      ? ep.discovery_sources.join(", ")
+                      : "openapi";
+                  const targetName = ep.target_id ? targetNameById.get(ep.target_id) : undefined;
+                  return (
+                    <tr
+                      key={ep.id}
+                      onClick={() => onSelectEndpoint(ep)}
+                      style={{ cursor: "pointer" }}
+                    >
+                      <td>
+                        <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                          <span className={`method-badge method-${(ep.method || "GET").toLowerCase()}`}>
+                            {ep.method}
+                          </span>
+                          <span className="font-mono table-primary" title={ep.path}>{ep.path}</span>
+                        </div>
+                      </td>
+                      <td>
+                        <span className="table-secondary" style={{ display: "block", marginTop: 0 }} title={targetName || ""}>
+                          {targetName || "—"}
                         </span>
-                        <span className="font-mono table-primary" title={ep.path}>{ep.path}</span>
-                      </div>
-                    </td>
-                    <td>
-                      <div className="table-primary" title={ep.summary || ep.operation_id || ""}>{ep.summary || ep.operation_id || "—"}</div>
-                    </td>
-                    <td>
-                      {ep.auth_required === true ? (
-                        <span className="auth-pill auth-secured">
-                          <Lock size={11} /> Required
-                        </span>
-                      ) : ep.auth_required === false ? (
-                        <span className="auth-pill auth-public">
-                          <Unlock size={11} /> Public
-                        </span>
-                      ) : (
-                        <span className="auth-pill auth-unspecified">Unknown</span>
-                      )}
-                    </td>
-                    <td className="font-mono" style={{ fontSize: "0.74rem" }}>
-                      {ep.parameters?.length ?? 0} param(s)
-                    </td>
-                    <td>
-                      <span className="source-tag">openapi</span>
-                    </td>
-                    <td>
-                      <button
-                        className="text-button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSelectEndpoint(ep);
-                        }}
-                      >
-                        Inspect
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td>
+                        <div className="table-primary" title={ep.summary || ep.operation_id || ""}>
+                          {ep.summary || ep.operation_id || "—"}
+                        </div>
+                      </td>
+                      <td>
+                        {ep.auth_required === true ? (
+                          <span className="auth-pill auth-secured">
+                            <Lock size={11} /> Required
+                          </span>
+                        ) : ep.auth_required === false ? (
+                          <span className="auth-pill auth-public">
+                            <Unlock size={11} /> Public
+                          </span>
+                        ) : (
+                          <span className="auth-pill auth-unspecified">Unknown</span>
+                        )}
+                      </td>
+                      <td className="font-mono" style={{ fontSize: "0.74rem" }}>
+                        {paramCount} param(s)
+                      </td>
+                      <td>
+                        <span className="source-tag">{sources}</span>
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="text-button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectEndpoint(ep);
+                          }}
+                        >
+                          Inspect
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </div>
-
-      {/* INLINE INSPECTOR MODAL FOR EXPLORER */}
-      {selectedInspect && (
-        <EndpointDetailsModal
-          endpoint={selectedInspect}
-          onClose={() => setSelectedInspect(null)}
-        />
-      )}
     </div>
   );
 }
@@ -1386,6 +1624,8 @@ export default function App() {
 
   // Selected item states for detail views & modals
   const [selectedTarget, setSelectedTarget] = useState<any | null>(null);
+  const [selectedInventoryTargetId, setSelectedInventoryTargetId] = useState<string>("all");
+  const [targetsRefreshNonce, setTargetsRefreshNonce] = useState<number>(0);
   const [selectedAssessmentId, setSelectedAssessmentId] = useState<string | null>(null);
   const [compareAssessmentId, setCompareAssessmentId] = useState<string | undefined>(undefined);
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
@@ -1412,9 +1652,13 @@ export default function App() {
   };
 
   const loadDashboard = useCallback(async () => {
+    const activeOrg = getActiveOrganizationId();
+    if (!activeOrg) {
+      setSummary(null);
+      return;
+    }
     setDashboardLoading(true);
     try {
-      const activeOrg = getActiveOrganizationId();
       const response = await apiRequest<DashboardSummary>(
         `/dashboard/summary?organization_id=${encodeURIComponent(activeOrg)}`
       );
@@ -1427,19 +1671,29 @@ export default function App() {
   }, []);
 
   const loadTargets = useCallback(async () => {
+    const activeOrg = getActiveOrganizationId();
+    if (!activeOrg) {
+      setTargets([]);
+      return;
+    }
     try {
-      const activeOrg = getActiveOrganizationId();
       const response = await apiRequest<{ targets: TargetItem[] }>(
         `/targets/?organization_id=${encodeURIComponent(activeOrg)}`
       );
       setTargets(response.targets || []);
-    } catch {}
+    } catch (error: any) {
+      setPageError(error.message || "Failed to load targets.");
+    }
   }, []);
 
   const loadFindings = useCallback(async () => {
+    const activeOrg = getActiveOrganizationId();
+    if (!activeOrg) {
+      setFindings([]);
+      return;
+    }
     setFindingsLoading(true);
     try {
-      const activeOrg = getActiveOrganizationId();
       const response = await apiRequest<{ findings: Finding[] }>(
         `/findings/?organization_id=${encodeURIComponent(activeOrg)}&limit=200`
       );
@@ -1452,9 +1706,13 @@ export default function App() {
   }, []);
 
   const loadAssessments = useCallback(async () => {
+    const activeOrg = getActiveOrganizationId();
+    if (!activeOrg) {
+      setAssessments([]);
+      return;
+    }
     setAssessmentsLoading(true);
     try {
-      const activeOrg = getActiveOrganizationId();
       const response = await apiRequest<{ assessments: Assessment[] }>(
         `/assessments/?organization_id=${encodeURIComponent(activeOrg)}&limit=100`
       );
@@ -1467,13 +1725,30 @@ export default function App() {
   }, []);
 
   const loadInventory = useCallback(async () => {
+    const activeOrg = getActiveOrganizationId();
+    if (!activeOrg) {
+      setEndpoints([]);
+      return;
+    }
     setInventoryLoading(true);
     try {
-      const activeOrg = getActiveOrganizationId();
-      const response = await apiRequest<{ endpoints: Endpoint[] }>(
-        `/endpoints/?organization_id=${encodeURIComponent(activeOrg)}&limit=500`
-      );
-      setEndpoints(response.endpoints || []);
+      const pageSize = 200;
+      const allEndpoints: Endpoint[] = [];
+      let offset = 0;
+
+      while (true) {
+        const response = await apiRequest<{ endpoints: Endpoint[] }>(
+          `/endpoints/?organization_id=${encodeURIComponent(activeOrg)}&limit=${pageSize}&offset=${offset}`
+        );
+        const batch = response.endpoints || [];
+        allEndpoints.push(...batch);
+        if (batch.length < pageSize) {
+          break;
+        }
+        offset += batch.length;
+      }
+
+      setEndpoints(allEndpoints);
     } catch (error: any) {
       setPageError(error.message || "Failed to load inventory.");
     } finally {
@@ -1482,30 +1757,35 @@ export default function App() {
   }, []);
 
   const loadOrganizationDetails = useCallback(async (orgId: string) => {
-    if (!orgId) return;
-    try {
-      const res = await apiRequest<{ success: boolean; organization: { id: string; name: string } }>(
-        `/organizations/${encodeURIComponent(orgId)}`
-      );
-      if (res?.organization?.name) {
-        setCurrentOrgName(res.organization.name);
-        try {
-          localStorage.setItem("bridg_active_org_name", res.organization.name);
-        } catch {}
-        return;
-      }
-    } catch {}
+    if (orgId) {
+      try {
+        const res = await apiRequest<{ success: boolean; organization: { id: string; name: string } }>(
+          `/organizations/${encodeURIComponent(orgId)}`
+        );
+        if (res?.organization?.name) {
+          setCurrentOrgName(res.organization.name);
+          try {
+            localStorage.setItem("bridg_active_org_name", res.organization.name);
+          } catch {}
+          return;
+        }
+      } catch {}
+    }
 
     try {
       const res = await apiRequest<{ success: boolean; organizations: Array<{ id: string; name: string }> }>(
         `/organizations/`
       );
-      const match = res.organizations?.find((o) => o.id === orgId) || res.organizations?.[0];
-      if (match?.name) {
-        setCurrentOrgName(match.name);
-        try {
-          localStorage.setItem("bridg_active_org_name", match.name);
-        } catch {}
+      const match = (orgId && res.organizations?.find((o) => o.id === orgId)) || res.organizations?.[0];
+      if (match?.id) {
+        if (match.id !== orgId) {
+          setActiveOrganizationId(match.id, match.name);
+        } else if (match.name) {
+          setCurrentOrgName(match.name);
+          try {
+            localStorage.setItem("bridg_active_org_name", match.name);
+          } catch {}
+        }
       }
     } catch {}
   }, []);
@@ -1531,8 +1811,11 @@ export default function App() {
     const activeOrg = getActiveOrganizationId();
     void loadOrganizationDetails(activeOrg);
     if (view === "overview") await Promise.all([loadDashboard(), loadTargets()]);
+    if (view === "targets") await loadTargets();
     if (view === "findings") await loadFindings();
-    if (view === "inventory" || view === "endpoint_explorer") await loadInventory();
+    if (view === "inventory" || view === "endpoint_explorer") {
+      await Promise.all([loadInventory(), loadTargets()]);
+    }
     if (view === "assessments") await loadAssessments();
     if (view === "risk_analytics") await loadDashboard();
     setRefreshing(false);
@@ -1580,6 +1863,8 @@ export default function App() {
     const handleOrgChange = (e: any) => {
       const nextId = getActiveOrganizationId();
       setCurrentOrgId(nextId);
+      setSelectedTarget(null);
+      setSelectedInventoryTargetId("all");
       const nextName = e?.detail?.name || getActiveOrganizationName();
       if (nextName) {
         setCurrentOrgName(nextName);
@@ -1615,6 +1900,16 @@ export default function App() {
       setView("target_details");
     } catch (err: any) {
       setPageError(err.message || "Failed to load target details.");
+    }
+  }
+
+  async function refreshSelectedTarget(targetId: string) {
+    await refreshAll();
+    try {
+      const res = await apiRequest<any>(`/targets/${targetId}`);
+      setSelectedTarget(res.target);
+    } catch {
+      // Target may have been deleted; keep existing navigation behavior
     }
   }
 
@@ -1856,7 +2151,12 @@ export default function App() {
             {/* QUICK REFRESH BUTTON */}
             <button
               className="refresh-button"
-              onClick={() => void refreshCurrentView()}
+              onClick={() => {
+                if (view === "targets") {
+                  setTargetsRefreshNonce((n) => n + 1);
+                }
+                void refreshCurrentView();
+              }}
               disabled={refreshing}
               title="Refresh live data"
             >
@@ -1922,7 +2222,7 @@ export default function App() {
 
         {view === "targets" && (
           <Targets
-            key={currentOrgId}
+            key={`${currentOrgId}-${targetsRefreshNonce}`}
             onAssessmentComplete={refreshAll}
             onSelectTarget={openTargetDetails}
           />
@@ -1934,8 +2234,11 @@ export default function App() {
               key={selectedTarget.id}
               target={selectedTarget}
               onBack={() => setView("targets")}
-              onTargetUpdated={refreshAll}
-              onNavigateToInventory={() => setView("inventory")}
+              onTargetUpdated={() => refreshSelectedTarget(selectedTarget.id)}
+              onNavigateToInventory={(targetId) => {
+                setSelectedInventoryTargetId(targetId || "all");
+                setView("inventory");
+              }}
               onNavigateToAssessments={() => setView("assessments")}
               onNavigateToFindings={() => setView("findings")}
             />
@@ -1952,17 +2255,25 @@ export default function App() {
         {view === "inventory" && (
           <InventoryView
             endpoints={endpoints}
+            targets={targets}
             loading={inventoryLoading}
+            selectedTargetId={selectedInventoryTargetId}
+            onTargetFilterChange={setSelectedInventoryTargetId}
             onSelectEndpoint={(ep) => setSelectedEndpoint(ep)}
+            onNavigateToTargets={() => navigate("targets")}
           />
         )}
 
         {view === "endpoint_explorer" && (
           <InventoryView
             endpoints={endpoints}
+            targets={targets}
             loading={inventoryLoading}
             isExplorer={true}
+            selectedTargetId={selectedInventoryTargetId}
+            onTargetFilterChange={setSelectedInventoryTargetId}
             onSelectEndpoint={(ep) => setSelectedEndpoint(ep)}
+            onNavigateToTargets={() => navigate("targets")}
           />
         )}
 

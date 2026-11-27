@@ -182,6 +182,7 @@ export default function Targets({
       setMessage(
         result.message || `API target "${result.target.name}" registered successfully.`
       );
+      void onAssessmentComplete();
     } catch (err: unknown) {
       setError(getErrorMessage(err));
     } finally {
@@ -197,8 +198,12 @@ export default function Targets({
 
     try {
       const result = await apiRequest<{
+        success?: boolean;
+        message?: string;
+        attempts?: Array<{ url?: string; status?: string; reason?: string; http_status?: number }>;
         total_endpoints?: number;
         endpoints_discovered?: number;
+        endpoints_saved?: number;
         endpoint_count?: number;
       }>(
         `/discovery/targets/${target.id}/openapi`,
@@ -207,9 +212,19 @@ export default function Targets({
         }
       );
 
+      if (result.success === false) {
+        const detailedReason = result.attempts?.find((a) => a.reason)?.reason;
+        throw new Error(
+          detailedReason
+            ? `${result.message || "No valid OpenAPI specification was discovered."} (${detailedReason})`
+            : result.message || "No valid OpenAPI specification was discovered."
+        );
+      }
+
       const discoveredCount =
         result.total_endpoints ??
         result.endpoints_discovered ??
+        result.endpoints_saved ??
         result.endpoint_count;
 
       setMessage(
@@ -217,6 +232,7 @@ export default function Targets({
           ? `Discovery completed. ${discoveredCount} endpoints discovered for ${target.name}.`
           : `Discovery request completed for ${target.name}.`
       );
+      await onAssessmentComplete();
       void loadTargets();
     } catch (err: unknown) {
       setError(
@@ -581,6 +597,8 @@ export default function Targets({
                 <tr>
                   <th>API Target Asset</th>
                   <th>Environment</th>
+                  <th>Endpoints</th>
+                  <th>Risk</th>
                   <th>Status</th>
                   <th>Registered</th>
                   <th>Authorization</th>
@@ -599,7 +617,7 @@ export default function Targets({
                         <div className="target-icon">
                           <Globe size={15} />
                         </div>
-                        <div>
+                        <div style={{ minWidth: 0 }}>
                           <strong className="hover-link" title={target.name}>{target.name}</strong>
                           <span title={target.base_url}>{target.base_url}</span>
                         </div>
@@ -609,6 +627,16 @@ export default function Targets({
                     <td>
                       <span className={`env-badge env-${target.environment}`}>
                         {target.environment}
+                      </span>
+                    </td>
+
+                    <td className="font-mono">
+                      {target.endpoint_count ?? 0}
+                    </td>
+
+                    <td>
+                      <span className={`severity severity-${(target.risk_level || "healthy").toLowerCase()}`}>
+                        {target.risk_score != null ? `${target.risk_score} · ${target.risk_level || "healthy"}` : "healthy"}
                       </span>
                     </td>
 
